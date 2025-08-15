@@ -1,0 +1,112 @@
+version: '3.8'
+
+services:
+  wordle-ai-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wordle-ai-bot:latest
+    container_name: wordle-ai-bot
+    restart: unless-stopped
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+    volumes:
+      # Mount logs directory (optional)
+      - ./logs:/app/logs
+    networks:
+      - wordle-network
+    healthcheck:
+      test: ["CMD", "python", "quick_validation.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Demo service - runs demonstration
+  wordle-ai-demo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wordle-ai-bot:latest
+    container_name: wordle-ai-demo
+    command: ["python", "demo.py"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+    networks:
+      - wordle-network
+    profiles:
+      - demo
+
+  # Test service - runs test suite
+  wordle-ai-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wordle-ai-bot:latest
+    container_name: wordle-ai-test
+    command: ["python", "run_all_tests.py"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+    networks:
+      - wordle-network
+    profiles:
+      - test
+
+  # Performance benchmark service
+  wordle-ai-benchmark:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wordle-ai-bot:latest
+    container_name: wordle-ai-benchmark
+    command: ["python", "-c", "
+      import time
+      from src.game.game_manager import GameManager
+      
+      print('🚀 Starting performance benchmark...')
+      manager = GameManager()
+      test_words = ['WORLD', 'GAMES', 'TESTS', 'HELLO', 'HOUSE', 'BRAIN', 'CHAIR', 'DREAM', 'FLAME', 'GRAPE']
+      
+      total_time = 0
+      total_games = 0
+      wins = 0
+      
+      for word in test_words:
+          print(f'Testing word: {word}')
+          start = time.time()
+          session = manager.play_word_game(word, show_progress=False)
+          end = time.time()
+          
+          total_time += (end - start)
+          total_games += 1
+          if session.is_won:
+              wins += 1
+          
+          print(f'  Result: {\"Win\" if session.is_won else \"Loss\"} in {len(session.attempts)} attempts ({end-start:.2f}s)')
+      
+      print(f'\\n📊 Benchmark Results:')
+      print(f'Total games: {total_games}')
+      print(f'Wins: {wins}')
+      print(f'Win rate: {wins/total_games*100:.1f}%')
+      print(f'Average time: {total_time/total_games:.2f}s')
+      print(f'Total time: {total_time:.2f}s')
+      print('✅ Benchmark completed!')
+      "]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+    networks:
+      - wordle-network
+    profiles:
+      - benchmark
+
+networks:
+  wordle-network:
+    driver: bridge
+
+volumes:
+  logs:
+    driver: local

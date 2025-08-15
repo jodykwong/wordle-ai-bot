@@ -1,0 +1,221 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  release:
+    types: [ published ]
+
+jobs:
+  test:
+    name: Test Suite
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.8', '3.9', '3.10', '3.11', '3.12']
+        exclude:
+          # Reduce matrix size for faster builds
+          - os: windows-latest
+            python-version: '3.8'
+          - os: macos-latest
+            python-version: '3.8'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Cache pip dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install requests
+        # Install additional dev dependencies if needed
+        # pip install -r requirements-dev.txt
+
+    - name: Lint with flake8 (optional)
+      run: |
+        # Install flake8 if you want linting
+        # pip install flake8
+        # flake8 src/ --count --select=E9,F63,F7,F82 --show-source --statistics
+        echo "Linting skipped - add flake8 if needed"
+
+    - name: Run quick validation
+      run: python quick_validation.py
+
+    - name: Run core tests
+      run: python tests/test_core.py
+
+    - name: Run integration tests
+      run: python tests/test_integration_mcp.py
+      continue-on-error: true  # MCP tests may fail in CI environment
+
+    - name: Run comprehensive test suite
+      run: python run_all_tests.py
+
+    - name: Final quality check
+      run: python final_check.py
+
+  demo:
+    name: Demo and Performance Test
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install requests
+
+    - name: Run demo script
+      run: python demo.py
+
+    - name: Performance benchmark
+      run: |
+        echo "Running performance benchmark..."
+        python -c "
+        import time
+        from src.game.game_manager import GameManager
+        
+        manager = GameManager()
+        test_words = ['WORLD', 'GAMES', 'TESTS', 'HELLO', 'HOUSE']
+        
+        total_time = 0
+        total_games = 0
+        wins = 0
+        
+        for word in test_words:
+            start = time.time()
+            session = manager.play_word_game(word, show_progress=False)
+            end = time.time()
+            
+            total_time += (end - start)
+            total_games += 1
+            if session.is_won:
+                wins += 1
+        
+        print(f'Performance Results:')
+        print(f'Total games: {total_games}')
+        print(f'Wins: {wins}')
+        print(f'Win rate: {wins/total_games*100:.1f}%')
+        print(f'Average time: {total_time/total_games:.2f}s')
+        print(f'Total time: {total_time:.2f}s')
+        "
+
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run security scan with bandit
+      run: |
+        pip install bandit
+        bandit -r src/ -f json -o bandit-report.json || true
+        bandit -r src/ || true
+
+    - name: Upload security scan results
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: security-scan-results
+        path: bandit-report.json
+
+  build-docs:
+    name: Build Documentation
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+
+    - name: Generate documentation
+      run: |
+        echo "# Wordle AI Bot Documentation" > docs.md
+        echo "" >> docs.md
+        echo "## Project Structure" >> docs.md
+        find src/ -name "*.py" -exec echo "- {}" \; >> docs.md
+        echo "" >> docs.md
+        echo "## Test Results" >> docs.md
+        python run_all_tests.py >> docs.md 2>&1 || true
+
+    - name: Upload documentation
+      uses: actions/upload-artifact@v3
+      with:
+        name: documentation
+        path: docs.md
+
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    needs: [test, demo]
+    if: github.event_name == 'release'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install requests
+
+    - name: Run final validation
+      run: python final_check.py
+
+    - name: Create release package
+      run: |
+        mkdir -p release-package
+        cp -r src/ release-package/
+        cp -r tests/ release-package/
+        cp *.py release-package/
+        cp *.md release-package/
+        cp LICENSE release-package/
+        tar -czf wordle-ai-bot-${{ github.event.release.tag_name }}.tar.gz release-package/
+
+    - name: Upload release asset
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ github.event.release.upload_url }}
+        asset_path: ./wordle-ai-bot-${{ github.event.release.tag_name }}.tar.gz
+        asset_name: wordle-ai-bot-${{ github.event.release.tag_name }}.tar.gz
+        asset_content_type: application/gzip
